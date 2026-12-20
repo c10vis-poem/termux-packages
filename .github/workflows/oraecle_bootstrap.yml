@@ -1,0 +1,84 @@
+name: Oraecle bootstrap (com.docassistant.enterprise)
+
+# Builds an apt bootstrap from source for the Oraecle app, with Node.js LTS.
+# The package name is patched at build time so master stays the untouched original (synced with upstream).
+# Runs from a pull request inside this fork that is never merged.
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/oraecle_bootstrap.yml"
+  workflow_dispatch:
+    inputs:
+      add:
+        description: "Extra packages, comma-separated"
+        required: false
+        default: "nodejs-lts"
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ORAECLE_PACKAGE_NAME: com.docassistant.enterprise
+  DEFAULT_ADD: nodejs-lts
+
+jobs:
+  build:
+    if: github.repository == 'c10vis-poem/termux-packages'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Set package name
+        run: |
+          sed -i "s/^TERMUX_APP__PACKAGE_NAME=\"com.termux\"$/TERMUX_APP__PACKAGE_NAME=\"$ORAECLE_PACKAGE_NAME\"/" scripts/properties.sh
+          grep -qx "TERMUX_APP__PACKAGE_NAME=\"$ORAECLE_PACKAGE_NAME\"" scripts/properties.sh
+      - name: Build bootstrap (aarch64)
+        env:
+          ADD: ${{ inputs.add }}
+        run: |
+          add="${ADD:-$DEFAULT_ADD}"
+          args=(--architectures aarch64 --add "$add")
+          ./scripts/run-docker.sh ./scripts/build-bootstraps.sh "${args[@]}" 2>&1 | tee build.log
+          exit "${PIPESTATUS[0]}"
+      - name: Verify prefix and node
+        run: |
+          z=$(ls bootstrap-*.zip | head -1)
+          unzip -o -q "$z" -d chk
+          grep -c "/data/data/$ORAECLE_PACKAGE_NAME/files/usr" chk/bin/bash
+          ! grep -q "/data/data/com.termux/" chk/bin/bash
+          ls -la chk/bin/node
+          grep -c "/data/data/$ORAECLE_PACKAGE_NAME/files/usr" chk/bin/node
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: oraecle-bootstrap-aarch64-${{ github.sha }}
+          path: |
+            bootstrap-*.zip
+            build.log
+          retention-days: 90
+
+  publish:
+    needs: build
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="oraecle-bootstrap-$(date +%Y.%m.%d)-${{ github.run_number }}"
+          sha256sum bootstrap-*.zip > SHA256SUMS
+          gh release create "$tag" --title "Oraecle bootstrap ($tag)" --notes "apt bootstrap with nodejs-lts for com.docassistant.enterprise (built from source)" bootstrap-*.zip SHA256SUMS
